@@ -23,12 +23,11 @@ import (
 	"regexp"
 
 	"github.com/kcp-dev/logicalcluster/v3"
-
-	"github.com/kcp-dev/api-syncagent/internal/kcp"
-
 	kcpdevv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 	kcpdevcore "github.com/kcp-dev/sdk/apis/core"
 	kcpdevcorev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
+
+	"github.com/kcp-dev/api-syncagent/internal/kcp"
 
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -39,25 +38,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 )
 
-// The agent has two potentially different kcp clusters:
-//
-//   endpointCluster - this is where the source of the virtual workspace URLs
-//                     live, i.e. where the APIExport/EndpointSlice.
-//   managedCluster  - this is where the APIExport and APIResourceSchemas
-//                     exist that are meant to be reconciled.
-//
-// The managedCluster always exists, the endpointCluster only if the workspace
-// for the virtual workspace source is different from the managed cluster.
-
 // setupEndpointKcpCluster sets up a plain, non-kcp-aware ctrl-runtime Cluster object
 // that is solvely used to watch whichever object holds the virtual workspace URLs,
 // either the APIExport or the APIExportEndpointSlice.
-func setupEndpointKcpCluster(endpoint *syncEndpoint) (cluster.Cluster, error) {
-	// no need for a dedicated endpoint cluster
-	if endpoint.EndpointSlice == nil || endpoint.EndpointSlice.Cluster == endpoint.APIExport.Cluster {
-		return nil, nil
-	}
-
+func setupEndpointKcpCluster(endpointSlice qualifiedAPIExportEndpointSlice) (cluster.Cluster, error) {
 	scheme := runtime.NewScheme()
 
 	if err := kcpdevv1alpha1.AddToScheme(scheme); err != nil {
@@ -72,11 +56,11 @@ func setupEndpointKcpCluster(endpoint *syncEndpoint) (cluster.Cluster, error) {
 	// restrict the cache's selectors accordingly so we can still make use of caching.
 	byObject := map[ctrlruntimeclient.Object]cache.ByObject{
 		&kcpdevv1alpha1.APIExportEndpointSlice{}: {
-			Field: fields.SelectorFromSet(fields.Set{"metadata.name": endpoint.EndpointSlice.Name}),
+			Field: fields.SelectorFromSet(fields.Set{"metadata.name": endpointSlice.Name}),
 		},
 	}
 
-	return cluster.New(endpoint.EndpointSlice.Config, func(o *cluster.Options) {
+	return cluster.New(endpointSlice.Config, func(o *cluster.Options) {
 		o.Scheme = scheme
 		o.Cache = cache.Options{
 			Scheme:   scheme,
@@ -87,7 +71,7 @@ func setupEndpointKcpCluster(endpoint *syncEndpoint) (cluster.Cluster, error) {
 
 // setupManagedKcpCluster sets up a plain, non-kcp-aware ctrl-runtime Cluster object
 // that is solvely used to manage the APIExport and APIResourceSchemas.
-func setupManagedKcpCluster(endpoint *syncEndpoint) (cluster.Cluster, error) {
+func setupManagedKcpCluster(apiExport qualifiedAPIExport) (cluster.Cluster, error) {
 	scheme := runtime.NewScheme()
 
 	if err := kcpdevv1alpha1.AddToScheme(scheme); err != nil {
@@ -102,11 +86,11 @@ func setupManagedKcpCluster(endpoint *syncEndpoint) (cluster.Cluster, error) {
 	// restrict the cache's selectors accordingly so we can still make use of caching.
 	byObject := map[ctrlruntimeclient.Object]cache.ByObject{
 		&kcpdevv1alpha1.APIExport{}: {
-			Field: fields.SelectorFromSet(fields.Set{"metadata.name": endpoint.APIExport.Name}),
+			Field: fields.SelectorFromSet(fields.Set{"metadata.name": apiExport.Name}),
 		},
 	}
 
-	return cluster.New(endpoint.APIExport.Config, func(o *cluster.Options) {
+	return cluster.New(apiExport.Config, func(o *cluster.Options) {
 		o.Scheme = scheme
 		o.Cache = cache.Options{
 			Scheme:   scheme,
@@ -133,7 +117,7 @@ type qualifiedAPIExportEndpointSlice struct {
 
 type syncEndpoint struct {
 	APIExport     qualifiedAPIExport
-	EndpointSlice *qualifiedAPIExportEndpointSlice
+	EndpointSlice qualifiedAPIExportEndpointSlice
 }
 
 // resolveSyncEndpoint takes the user provided (usually via CLI flags) APIExportEndpointSliceRef and
@@ -142,7 +126,7 @@ type syncEndpoint struct {
 // must point to the cluster where the APIExport lives, and vice versa for the endpoint slice;
 // however the endpoint slice references an APIExport in potentially another cluster, and for this
 // case the initialRestConfig will be rewritten accordingly).
-func resolveSyncEndpoint(ctx context.Context, initialRestConfig *rest.Config, endpointSliceRef string, apiExportRef string) (*syncEndpoint, error) {
+func resolveSyncEndpoint(ctx context.Context, initialRestConfig *rest.Config, endpointSliceRef string) (*syncEndpoint, error) {
 	// construct temporary, uncached client
 	scheme := runtime.NewScheme()
 	if err := kcpdevcorev1alpha1.AddToScheme(scheme); err != nil {
@@ -160,52 +144,32 @@ func resolveSyncEndpoint(ctx context.Context, initialRestConfig *rest.Config, en
 
 	se := &syncEndpoint{}
 
-	// When an endpoint ref is given, both the APIExportEndpointSlice and the APIExport must exist.
-	if endpointSliceRef != "" {
-		endpointSlice, err := resolveAPIExportEndpointSlice(ctx, client, endpointSliceRef)
-		if err != nil {
-			return nil, fmt.Errorf("failed to resolve APIExportEndpointSlice: %w", err)
-		}
-		endpointSlice.Config = initialRestConfig
-
-		// find the APIExport referenced not by the user (can't: both ref parameters to this function
-		// are mutually exclusive), but in the APIExportEndpointSlice.
-		restConfig, err := retargetRestConfig(initialRestConfig, endpointSlice.Spec.APIExport.Path)
-		if err != nil {
-			return nil, fmt.Errorf("failed to re-target the given kubeconfig to cluster %q: %w", endpointSlice.Spec.APIExport.Path, err)
-		}
-
-		client, err := ctrlruntimeclient.New(restConfig, clientOpts)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create service reader: %w", err)
-		}
-
-		apiExport, err := resolveAPIExport(ctx, client, endpointSlice.Spec.APIExport.Name)
-		if err != nil {
-			return nil, fmt.Errorf("failed to resolve APIExport: %w", err)
-		}
-		apiExport.Config = restConfig
-
-		se.APIExport = apiExport
-		se.EndpointSlice = &endpointSlice
-	} else { // if an export ref is given, the endpoint slice is optional (for compat with kcp <0.28)
-		apiExport, err := resolveAPIExport(ctx, client, apiExportRef)
-		if err != nil {
-			return nil, fmt.Errorf("failed to resolve APIExport: %w", err)
-		}
-		apiExport.Config = initialRestConfig
-
-		se.APIExport = apiExport
-
-		// try to find an endpoint slice in the same workspace with the same name as the APIExport
-		endpointSlice, err := resolveAPIExportEndpointSlice(ctx, client, apiExportRef)
-		if ctrlruntimeclient.IgnoreNotFound(err) != nil {
-			return nil, fmt.Errorf("failed to resolve APIExportEndpointSlice: %w", err)
-		} else if err == nil {
-			apiExport.Config = initialRestConfig
-			se.EndpointSlice = &endpointSlice
-		}
+	// First we find the APIExportEndpointSlice.
+	endpointSlice, err := resolveAPIExportEndpointSlice(ctx, client, endpointSliceRef)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve APIExportEndpointSlice: %w", err)
 	}
+	endpointSlice.Config = initialRestConfig
+
+	// Now we find the APIExport referenced in the APIExportEndpointSlice.
+	restConfig, err := retargetRestConfig(initialRestConfig, endpointSlice.Spec.APIExport.Path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to re-target the given kubeconfig to cluster %q: %w", endpointSlice.Spec.APIExport.Path, err)
+	}
+
+	client, err = ctrlruntimeclient.New(restConfig, clientOpts)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create service reader: %w", err)
+	}
+
+	apiExport, err := resolveAPIExport(ctx, client, endpointSlice.Spec.APIExport.Name)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve APIExport: %w", err)
+	}
+	apiExport.Config = restConfig
+
+	se.APIExport = apiExport
+	se.EndpointSlice = endpointSlice
 
 	return se, nil
 }

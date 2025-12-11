@@ -23,6 +23,8 @@ import (
 
 	"github.com/go-logr/zapr"
 	"github.com/kcp-dev/logicalcluster/v3"
+	kcpcore "github.com/kcp-dev/sdk/apis/core"
+	kcpdevcorev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	"go.uber.org/zap"
 
 	"github.com/kcp-dev/api-syncagent/internal/discovery"
@@ -31,8 +33,6 @@ import (
 	"github.com/kcp-dev/api-syncagent/internal/sync"
 	syncagentv1alpha1 "github.com/kcp-dev/api-syncagent/sdk/apis/syncagent/v1alpha1"
 
-	kcpcore "github.com/kcp-dev/sdk/apis/core"
-	kcpdevcorev1alpha1 "github.com/kcp-dev/sdk/apis/core/v1alpha1"
 	mccontroller "sigs.k8s.io/multicluster-runtime/pkg/controller"
 	mchandler "sigs.k8s.io/multicluster-runtime/pkg/handler"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
@@ -134,12 +134,12 @@ func Create(
 	// The manager parameter is mostly unused and will be removed in future CR versions.
 	c, err := mccontroller.NewUnmanaged(ControllerName, remoteManager, ctrlOptions)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to instantiate new controller: %w", err)
 	}
 
 	// watch the target resource in the virtual workspace
 	if err := c.MultiClusterWatch(mcsource.TypedKind(remoteDummy, mchandler.TypedEnqueueRequestForObject[*unstructured.Unstructured]())); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to setup remote-side watch: %w", err)
 	}
 
 	// watch the source resource in the local cluster, but enqueue the origin remote object
@@ -158,7 +158,7 @@ func Create(
 	})
 
 	if err := c.Watch(source.TypedKind(localManager.GetCache(), localDummy, enqueueRemoteObjForLocalObj, nameFilter)); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to setup local-side watch: %w", err)
 	}
 
 	log.Info("Done setting up unmanaged controller.")
