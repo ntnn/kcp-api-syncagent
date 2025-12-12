@@ -26,7 +26,6 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/kcp-dev/logicalcluster/v3"
-	kcpdevv1alpha1 "github.com/kcp-dev/sdk/apis/apis/v1alpha1"
 
 	syncagentv1alpha1 "github.com/kcp-dev/api-syncagent/sdk/apis/syncagent/v1alpha1"
 	"github.com/kcp-dev/api-syncagent/test/utils"
@@ -90,26 +89,26 @@ func TestAPIExportEndpointSliceSameCluster(t *testing.T) {
 	// In kcp 0.27, we have to manually create the AEES. To make this test work consistently with
 	// 0.27 and later versions, we simply always create one.
 	kcpClusterClient := utils.GetKcpAdminClusterClient(t)
-	orgClient := kcpClusterClient.Cluster(logicalcluster.NewPath("root").Join(orgWorkspace))
+	// orgClient := kcpClusterClient.Cluster(logicalcluster.NewPath("root").Join(orgWorkspace))
 
-	endpointSlice := &kcpdevv1alpha1.APIExportEndpointSlice{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "dummy",
-		},
-		Spec: kcpdevv1alpha1.APIExportEndpointSliceSpec{
-			APIExport: kcpdevv1alpha1.ExportBindingReference{
-				Name: apiExportName,
-			},
-		},
-	}
-
-	t.Logf("Creating APIExportEndpointSlice %q…", endpointSlice.Name)
-	if err := orgClient.Create(ctx, endpointSlice); err != nil {
-		t.Fatalf("Failed to create APIExportEndpointSlice: %v", err)
-	}
+	// endpointSlice := &kcpdevv1alpha1.APIExportEndpointSlice{
+	// 	ObjectMeta: metav1.ObjectMeta{
+	// 		Name: "dummy",
+	// 	},
+	// 	Spec: kcpdevv1alpha1.APIExportEndpointSliceSpec{
+	// 		APIExport: kcpdevv1alpha1.ExportBindingReference{
+	// 			Name: apiExportName,
+	// 		},
+	// 	},
+	// }
+	//
+	// t.Logf("Creating APIExportEndpointSlice %q…", endpointSlice.Name)
+	// if err := orgClient.Create(ctx, endpointSlice); err != nil {
+	// 	t.Fatalf("Failed to create APIExportEndpointSlice: %v", err)
+	// }
 
 	// start the agent in the background to update the APIExport with the CronTabs API;
-	utils.RunEndpointSliceAgent(ctx, t, "bob", orgKubconfig, envtestKubeconfig, endpointSlice.Name, "")
+	utils.RunEndpointSliceAgent(ctx, t, "bob", orgKubconfig, envtestKubeconfig, apiExportName, "")
 
 	// wait until the API is available
 	teamClusterPath := logicalcluster.NewPath("root").Join(orgWorkspace).Join("team-1")
@@ -183,22 +182,22 @@ func TestAPIExportEndpointSliceDifferentCluster(t *testing.T) {
 	endpointClusterName := utils.CreateWorkspace(t, ctx, orgClient, endpointWorkspace)
 	endpointClient := kcpClusterClient.Cluster(endpointClusterName.Path())
 
-	endpointSlice := &kcpdevv1alpha1.APIExportEndpointSlice{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "dummy",
-		},
-		Spec: kcpdevv1alpha1.APIExportEndpointSliceSpec{
-			APIExport: kcpdevv1alpha1.ExportBindingReference{
-				Path: rootCluster.Join(orgWorkspace).String(),
-				Name: apiExportName,
-			},
-		},
-	}
-
-	t.Logf("Creating APIExportEndpointSlice %q…", endpointSlice.Name)
-	if err := endpointClient.Create(ctx, endpointSlice); err != nil {
-		t.Fatalf("Failed to create APIExportEndpointSlice: %v", err)
-	}
+	// endpointSlice := &kcpdevv1alpha1.APIExportEndpointSlice{
+	// 	ObjectMeta: metav1.ObjectMeta{
+	// 		Name: "dummy",
+	// 	},
+	// 	Spec: kcpdevv1alpha1.APIExportEndpointSliceSpec{
+	// 		APIExport: kcpdevv1alpha1.ExportBindingReference{
+	// 			Path: rootCluster.Join(orgWorkspace).String(),
+	// 			Name: apiExportName,
+	// 		},
+	// 	},
+	// }
+	//
+	// t.Logf("Creating APIExportEndpointSlice %q…", endpointSlice.Name)
+	// if err := endpointClient.Create(ctx, endpointSlice); err != nil {
+	// 	t.Fatalf("Failed to create APIExportEndpointSlice: %v", err)
+	// }
 
 	agent := rbacv1.Subject{
 		Kind: "User",
@@ -213,7 +212,7 @@ func TestAPIExportEndpointSliceDifferentCluster(t *testing.T) {
 	}, rbacv1.PolicyRule{
 		APIGroups:     []string{"apis.kcp.io"},
 		Resources:     []string{"apiexportendpointslices"},
-		ResourceNames: []string{endpointSlice.Name},
+		ResourceNames: []string{apiExportName},
 		Verbs:         []string{"get", "list", "watch"},
 	})
 
@@ -252,7 +251,7 @@ func TestAPIExportEndpointSliceDifferentCluster(t *testing.T) {
 	}
 
 	// start the agent in the background to update the APIExport with the CronTabs API
-	utils.RunEndpointSliceAgent(ctx, t, "bob", endpointKubeconfig, envtestKubeconfig, endpointSlice.Name, "")
+	utils.RunEndpointSliceAgent(ctx, t, "bob", endpointKubeconfig, envtestKubeconfig, apiExportName, "")
 
 	// wait until the API is available
 
