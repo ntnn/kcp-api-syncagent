@@ -47,6 +47,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -137,8 +138,36 @@ func Create(
 		return nil, fmt.Errorf("failed to instantiate new controller: %w", err)
 	}
 
+	// So this isn't necessary, but this was the original intention with
+	// WithClusterFilter etcpp. Instead of juggling multiple manager one
+	// mcmanager is created that gets all providers and then the
+	// reconcilers are just added with a cluster filter in front as
+	// controllers to prevent any odd errors and adverse effects.
+	//
+	// The problem here is that the api-syncagent both populates and
+	// watches the APIs, so the cluster filtering here will always fail
+	// because these controllers are added before the APIs are properly
+	// published.
+	//
+	// Instead api-syncagent should only start the controllers for
+	// a PublishedResource once it published the API properly.
+	// A simple fix could be adding a status to PublishedResource or
+	// checking the status of the APIExport?
+	sourceKind := mcsource.TypedKind(remoteDummy, mchandler.TypedEnqueueRequestForObject[*unstructured.Unstructured]()).
+		WithClusterFilter(
+			func(clusterName string, cl cluster.Cluster) bool {
+				// Only engage clusters that know about the target
+				// resource
+				// TODO: this can induce problems if the API is added
+				// later on. Might need a resync?
+				known := cl.GetScheme().Recognizes(remoteGVK)
+				log.Infof("Checking if cluster %q knows about resource %q: %t", clusterName, remoteGVK, known)
+				return known
+			},
+		)
+
 	// watch the target resource in the virtual workspace
-	if err := c.MultiClusterWatch(mcsource.TypedKind(remoteDummy, mchandler.TypedEnqueueRequestForObject[*unstructured.Unstructured]())); err != nil {
+	if err := c.MultiClusterWatch(sourceKind); err != nil {
 		return nil, fmt.Errorf("failed to setup remote-side watch: %w", err)
 	}
 
@@ -156,6 +185,10 @@ func Create(
 	nameFilter := predicate.NewTypedPredicateFuncs(func(u *unstructured.Unstructured) bool {
 		return sync.OwnedBy(u, agentName)
 	})
+
+	// mcbuilder.WithClusterFilter(func(clusterName string, cl cluster.Cluster) bool {
+	// 	return false
+	// }),
 
 	if err := c.Watch(source.TypedKind(localManager.GetCache(), localDummy, enqueueRemoteObjForLocalObj, nameFilter)); err != nil {
 		return nil, fmt.Errorf("failed to setup local-side watch: %w", err)

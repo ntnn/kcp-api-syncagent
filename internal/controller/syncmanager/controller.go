@@ -191,6 +191,11 @@ func (r *Reconciler) ensureSyncControllers(ctx context.Context, log *zap.Sugared
 
 	// start missing controllers
 	for _, pubRes := range publishedResources {
+		if pubRes.Status.ResourceSchemaName == "" {
+			// not ready yet
+			continue
+		}
+
 		key := getPublishedResourceKey(&pubRes)
 
 		// controller already exists
